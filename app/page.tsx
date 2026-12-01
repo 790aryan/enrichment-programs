@@ -6,7 +6,7 @@ import ProgramCard from "@/components/program-card"
 import FilterPanel from "@/components/filter-panel"
 import ThemeToggle from "@/components/theme-toggle"
 import type { CounselingProgram } from "@/lib/counseling-programs"
-import { loadPrograms } from "@/lib/programs"
+import { loadPrograms, SheetLoadError } from "@/lib/programs"
 import { PROGRAM_CATEGORIES } from "@/lib/program-categories"
 import Image from "next/image"
 
@@ -69,9 +69,14 @@ export default function Home() {
           setPrograms(data)
         }
       })
-      .catch(() => {
+      .catch((error: unknown) => {
         if (!cancelled) {
-          setErrorMessage("We're making some changes right now, sorry for the inconvenience. Please try again soon.")
+          console.error("Failed to load programs:", error)
+          setErrorMessage(
+            error instanceof SheetLoadError
+              ? error.message
+              : "We're making some changes right now, sorry for the inconvenience. Please try again soon."
+          )
           setPrograms([])
         }
       })
