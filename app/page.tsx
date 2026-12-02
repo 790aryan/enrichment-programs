@@ -107,23 +107,37 @@ function HomeContent() {
   // This runs before the effect below and marks the navigation, so the
   // debounced values catching up cannot overwrite it.
   const justNavigatedRef = useRef(false)
+  // Latest local state, read by the restore effect below. That effect
+  // must only run when the URL itself changes: listing searchQuery or
+  // selectedFilters as dependencies made every keystroke re-run it, and
+  // it snapped the input back to the not-yet-updated URL (the write-back
+  // is debounced by 350 ms).
+  const searchQueryRef = useRef(searchQuery)
+  const selectedFiltersRef = useRef(selectedFilters)
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery
+    selectedFiltersRef.current = selectedFilters
+  })
 
   useEffect(() => {
     const nextQuery = searchParams.get("q") ?? ""
     const nextFilters = filtersFromSearchParams(searchParams)
     let changed = false
-    if (nextQuery !== searchQuery) {
+    if (nextQuery !== searchQueryRef.current) {
       setSearchQuery(nextQuery)
       changed = true
     }
-    if (JSON.stringify(nextFilters) !== JSON.stringify(selectedFilters)) {
+    if (
+      JSON.stringify(nextFilters) !== JSON.stringify(selectedFiltersRef.current)
+    ) {
       setSelectedFilters(nextFilters)
       changed = true
     }
     if (changed) {
       justNavigatedRef.current = true
     }
-  }, [searchParams, searchQuery, selectedFilters])
+  }, [searchParams])
 
   // Write the debounced search state to the URL without adding a history
   // entry or scrolling. Skipped when the URL already matches.
