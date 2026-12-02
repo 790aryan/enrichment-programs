@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useEffect, useMemo, useRef, useState } from "react"
 import { ArrowUp, GraduationCap, Search, X } from "lucide-react"
 import ProgramCard from "@/components/program-card"
 import FilterPanel from "@/components/filter-panel"
@@ -9,6 +9,7 @@ import type { CounselingProgram } from "@/lib/counseling-programs"
 import { loadPrograms, SheetLoadError } from "@/lib/programs"
 import { PROGRAM_CATEGORIES } from "@/lib/program-categories"
 import Image from "next/image"
+import { usePathname, useRouter, useSearchParams, type ReadonlyURLSearchParams } from "next/navigation"
 
 const PAGE_SIZE = 6
 
@@ -31,14 +32,68 @@ const RESOURCE_LINK_URL =
     ? process.env.NEXT_PUBLIC_RESOURCE_LINK_URL
     : "https://docs.google.com/document/d/1VuRe9v97OJVgCZ6biSROmiFRgc9XbdIQ5U0T5KZLVk4/edit?tab=t.0#heading=h.2r84iwffua82"
 
-export default function Home() {
-  const [searchQuery, setSearchQuery] = useState("")
-  const [selectedFilters, setSelectedFilters] = useState({
-    location: [] as string[],
-    category: [] as string[],
-    organization: [] as string[],
-    tags: [] as string[],
-  })
+type Filters = {
+  location: string[]
+  category: string[]
+  organization: string[]
+  tags: string[]
+}
+
+const FILTER_KEYS: (keyof Filters)[] = [
+  "location",
+  "category",
+  "organization",
+  "tags",
+]
+
+// The search and filter state is shared through the URL, so a filtered view
+// can be linked: `?q=robotics&category=STEM&category=Arts`. Each filter value
+// is its own repeated param rather than a comma-joined list, because values
+// such as the location "San Diego, CA" contain commas themselves.
+function filtersFromSearchParams(params: ReadonlyURLSearchParams): Filters {
+  const filters: Filters = {
+    location: [],
+    category: [],
+    organization: [],
+    tags: [],
+  }
+  for (const key of FILTER_KEYS) {
+    filters[key] = params.getAll(key).filter(Boolean)
+  }
+  return filters
+}
+
+function filtersEqual(a: Filters, b: Filters): boolean {
+  return FILTER_KEYS.every(
+    (key) =>
+      a[key].length === b[key].length &&
+      a[key].every((value, index) => value === b[key][index])
+  )
+}
+
+function buildSearchParams(query: string, filters: Filters): URLSearchParams {
+  const params = new URLSearchParams()
+  if (query) {
+    params.set("q", query)
+  }
+  for (const key of FILTER_KEYS) {
+    for (const value of filters[key]) {
+      params.append(key, value)
+    }
+  }
+  return params
+}
+
+function HomeContent() {
+  const searchParams = useSearchParams()
+  const router = useRouter()
+  const pathname = usePathname() ?? "/"
+  const [searchQuery, setSearchQuery] = useState(
+    () => searchParams.get("q") ?? ""
+  )
+  const [selectedFilters, setSelectedFilters] = useState<Filters>(() =>
+    filtersFromSearchParams(searchParams)
+  )
   const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(searchQuery)
   const [debouncedFilters, setDebouncedFilters] = useState(selectedFilters)
   const [programs, setPrograms] = useState<CounselingProgram[]>([])
@@ -56,6 +111,72 @@ export default function Home() {
 
     return () => clearTimeout(timeout)
   }, [searchQuery, selectedFilters])
+
+  // Back/forward navigation changes the URL, so the state follows it.
+  // This runs before the effect below and marks the navigation, so the
+  // debounced values catching up cannot overwrite it.
+  const justNavigatedRef = useRef(false)
+  // Latest local state, read by the restore effect below. That effect
+  // must only run when the URL itself changes: listing searchQuery or
+  // selectedFilters as dependencies made every keystroke re-run it, and
+  // it snapped the input back to the not-yet-updated URL (the write-back
+  // is debounced by 350 ms).
+  const searchQueryRef = useRef(searchQuery)
+  const selectedFiltersRef = useRef(selectedFilters)
+  // URLs this component has written with router.replace that the router has
+  // not reported back yet. The router updates searchParams a moment after the
+  // call, and the user may have typed more in the meantime. Without this, that
+  // late update looks like a navigation and the restore effect would snap the
+  // input back to the older text, dropping the newest keystrokes.
+  const pendingWritesRef = useRef<string[]>([])
+
+  useEffect(() => {
+    searchQueryRef.current = searchQuery
+    selectedFiltersRef.current = selectedFilters
+  })
+
+  useEffect(() => {
+    const currentUrlParams = searchParams.toString()
+    const pendingIndex = pendingWritesRef.current.indexOf(currentUrlParams)
+    if (pendingIndex !== -1) {
+      // Our own write coming back, not a navigation: keep local state.
+      pendingWritesRef.current.splice(0, pendingIndex + 1)
+      return
+    }
+    // A real navigation (back/forward): anything still pending is stale.
+    pendingWritesRef.current = []
+
+    const nextQuery = searchParams.get("q") ?? ""
+    const nextFilters = filtersFromSearchParams(searchParams)
+    let changed = false
+    if (nextQuery !== searchQueryRef.current) {
+      setSearchQuery(nextQuery)
+      changed = true
+    }
+    if (!filtersEqual(nextFilters, selectedFiltersRef.current)) {
+      setSelectedFilters(nextFilters)
+      changed = true
+    }
+    if (changed) {
+      justNavigatedRef.current = true
+    }
+  }, [searchParams])
+
+  // Write the debounced search state to the URL without adding a history
+  // entry or scrolling. Skipped when the URL already matches.
+  useEffect(() => {
+    const params = buildSearchParams(debouncedSearchQuery, debouncedFilters)
+    if (params.toString() === searchParams.toString()) {
+      justNavigatedRef.current = false
+      return
+    }
+    if (justNavigatedRef.current) {
+      return
+    }
+    const query = params.toString()
+    pendingWritesRef.current.push(query)
+    router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
+  }, [debouncedSearchQuery, debouncedFilters, pathname, router, searchParams])
 
   useEffect(() => {
     let cancelled = false
@@ -402,5 +523,13 @@ export default function Home() {
         <ArrowUp className="h-4 w-4" />
       </button>
     </main>
+  )
+}
+
+export default function Home() {
+  return (
+    <Suspense>
+      <HomeContent />
+    </Suspense>
   )
 }
