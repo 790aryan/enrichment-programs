@@ -46,8 +46,9 @@ const FILTER_KEYS: (keyof Filters)[] = [
 ]
 
 // The search and filter state is shared through the URL, so a filtered view
-// can be linked: `?q=robotics&category=STEM,Arts`. Filter values are
-// comma-separated, matching the format in the issue.
+// can be linked: `?q=robotics&category=STEM&category=Arts`. Each filter value
+// is its own repeated param rather than a comma-joined list, because values
+// such as the location "San Diego, CA" contain commas themselves.
 function filtersFromSearchParams(params: ReadonlyURLSearchParams): Filters {
   const filters: Filters = {
     location: [],
@@ -56,10 +57,17 @@ function filtersFromSearchParams(params: ReadonlyURLSearchParams): Filters {
     tags: [],
   }
   for (const key of FILTER_KEYS) {
-    const value = params.get(key)
-    filters[key] = value ? value.split(",").filter(Boolean) : []
+    filters[key] = params.getAll(key).filter(Boolean)
   }
   return filters
+}
+
+function filtersEqual(a: Filters, b: Filters): boolean {
+  return FILTER_KEYS.every(
+    (key) =>
+      a[key].length === b[key].length &&
+      a[key].every((value, index) => value === b[key][index])
+  )
 }
 
 function buildSearchParams(query: string, filters: Filters): URLSearchParams {
@@ -68,8 +76,8 @@ function buildSearchParams(query: string, filters: Filters): URLSearchParams {
     params.set("q", query)
   }
   for (const key of FILTER_KEYS) {
-    if (filters[key].length > 0) {
-      params.set(key, filters[key].join(","))
+    for (const value of filters[key]) {
+      params.append(key, value)
     }
   }
   return params
@@ -114,6 +122,12 @@ function HomeContent() {
   // is debounced by 350 ms).
   const searchQueryRef = useRef(searchQuery)
   const selectedFiltersRef = useRef(selectedFilters)
+  // URLs this component has written with router.replace that the router has
+  // not reported back yet. The router updates searchParams a moment after the
+  // call, and the user may have typed more in the meantime. Without this, that
+  // late update looks like a navigation and the restore effect would snap the
+  // input back to the older text, dropping the newest keystrokes.
+  const pendingWritesRef = useRef<string[]>([])
 
   useEffect(() => {
     searchQueryRef.current = searchQuery
@@ -121,6 +135,16 @@ function HomeContent() {
   })
 
   useEffect(() => {
+    const currentUrlParams = searchParams.toString()
+    const pendingIndex = pendingWritesRef.current.indexOf(currentUrlParams)
+    if (pendingIndex !== -1) {
+      // Our own write coming back, not a navigation: keep local state.
+      pendingWritesRef.current.splice(0, pendingIndex + 1)
+      return
+    }
+    // A real navigation (back/forward): anything still pending is stale.
+    pendingWritesRef.current = []
+
     const nextQuery = searchParams.get("q") ?? ""
     const nextFilters = filtersFromSearchParams(searchParams)
     let changed = false
@@ -128,9 +152,7 @@ function HomeContent() {
       setSearchQuery(nextQuery)
       changed = true
     }
-    if (
-      JSON.stringify(nextFilters) !== JSON.stringify(selectedFiltersRef.current)
-    ) {
+    if (!filtersEqual(nextFilters, selectedFiltersRef.current)) {
       setSelectedFilters(nextFilters)
       changed = true
     }
@@ -151,6 +173,7 @@ function HomeContent() {
       return
     }
     const query = params.toString()
+    pendingWritesRef.current.push(query)
     router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false })
   }, [debouncedSearchQuery, debouncedFilters, pathname, router, searchParams])
 
